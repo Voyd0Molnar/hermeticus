@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import lsp
+from . import lsp, skills
 from .sandbox import Sandbox, SandboxError
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "target", "build", "dist", ".cache"}
@@ -91,6 +91,10 @@ SCHEMAS = [
         ["question"]),
     _fn("todo", "Set the task list for multi-step work. One task per line: [ ] todo, [>] doing, [x] done.",
         {"items": S}, ["items"]),
+    _fn("skill", "Your skills (reusable procedures). use: read one. save: write a new or better one "
+        "(description = when to use it; content = steps, commands, pitfalls) for next time. delete: remove one.",
+        {"action": {"type": "string", "enum": ["use", "save", "delete"]}, "name": S, "description": S,
+         "content": S, "scope": {"type": "string", "enum": ["project", "global"]}}, ["action", "name"]),
 ]
 TOOL_NAMES = [s["function"]["name"] for s in SCHEMAS]
 INT_ARGS = {"offset", "limit", "timeout"}
@@ -173,6 +177,7 @@ class Tools:
         self.diagnostics = True                                # check files after write/edit
         self.lsp = True                                        # ... with a language server where installed
         self.lsp_pool = lsp.Pool()
+        self.skills = True                                     # the skill tool (cfg.skills)
 
     # ---- checkpoints (/undo) ----
     def begin_checkpoint(self) -> None:
@@ -232,6 +237,22 @@ class Tools:
             return ToolResult(f"error: {e}", False)
 
     # ---- tools ----
+    async def t_skill(self, action: str, name: str, description: str = "", content: str = "",
+                      scope: str = "project") -> str:
+        if not self.skills:
+            return "error: skills are turned off (skills = false in config.toml)"
+        root = self.sb.root
+        if action == "use":
+            return skills.use(root, name)
+        if action == "save":
+            s = skills.save(root, name, description, content, "global" if scope == "global" else "project")
+            return (f"saved skill {s.name} ({s.scope}) in {s.file}. It is listed from the next session on; "
+                    f"in this one, skill use {s.name} reads it.")
+        if action == "delete":
+            s = skills.delete(root, name, scope if scope in ("project", "global") and scope else "")
+            return f"deleted skill {s.name} ({s.scope}): {s.path}"
+        return "error: action must be use, save or delete"
+
     async def t_read(self, path: str, offset: int = 1, limit: int = 200) -> str:
         p = self.sb.path(path, read=True)
         if p.is_dir():
@@ -533,6 +554,12 @@ def needs_approval(name: str, args: dict, allowed: set[str]) -> bool:
     """Does this call need user confirmation when approve=ask?"""
     if name in READ_ONLY_TOOLS:
         return False
+    if name == "skill":
+        if args.get("action") == "use":
+            return False
+        if skill_is_edit(args):                       # a skill of this project: a file edit like any other
+            return "edit" not in allowed
+        return "skill" not in allowed                 # your own skills (every project) or a deletion
     if name in ("write", "edit"):
         return "edit" not in allowed
     if name == "bash":
@@ -601,8 +628,15 @@ def _safe_words(words: list[str]) -> bool:
     return not _writes(rest, short, longs)
 
 
+def skill_is_edit(args: dict) -> bool:
+    """Saving a project skill counts as a file edit (approve=edits lets it through)."""
+    return args.get("action") == "save" and args.get("scope", "project") != "global"
+
+
 def approval_key(name: str, args: dict) -> str:
     """What an 'always' answer whitelists: all file edits, or one bash program name."""
+    if name == "skill" and not skill_is_edit(args):
+        return "skill"
     if name == "bash":
         words = str(args.get("cmd", "")).split()
         return f"bash:{words[0] if words else ''}"

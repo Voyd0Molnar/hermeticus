@@ -4,7 +4,7 @@
 
 A lightweight terminal coding agent, made mainly for local models.
 
-OpenCode annoyed me. It felt big, and with a local model you pay for that: the whole prompt has to be read before the first word comes out. So I made my own harness, with a short prompt, eight tools and actual sandboxing.
+OpenCode annoyed me. It felt big, and with a local model you pay for that: the whole prompt has to be read before the first word comes out. So I made my own harness, with a short prompt, a handful of tools and actual sandboxing.
 
 I haven't benchmarked it against other agents, so I'm not claiming it's faster or better. It's light and it does what I made it for. If that's what you want, use it.
 
@@ -16,7 +16,7 @@ Supports [llama.cpp](https://github.com/ggml-org/llama.cpp), [Ollama](https://ol
 
 ## Features
 
-- Minimal system prompt (~700 characters) and eight tools.
+- Minimal system prompt (~800 characters) and nine tools.
 - Prompt cache reuse, including between sessions.
 - The agent stays in the project directory, its shell runs in bubblewrap (Linux) or sandbox-exec (macOS).
 - Build, auto-accept edits and read-only planning modes.
@@ -27,7 +27,7 @@ Supports [llama.cpp](https://github.com/ggml-org/llama.cpp), [Ollama](https://ol
 - Context, token, GPU memory and energy usage statistics.
 - Model server management and benchmarking.
 - Image attachments for multimodal models.
-- Custom commands, hooks and themes.
+- Skills the agent writes for itself, custom commands, hooks and themes.
 - Works inside [Zed](https://zed.dev)'s agent panel (Agent Client Protocol).
 - A tool for IBM Bob (MCP): Bob hands tasks to the local model.
 
@@ -107,11 +107,29 @@ hermeticus . --plan
 | `/resume`  | Resume a session                  |
 | `/cd`      | Change project                    |
 | `/add-dir` | Add a read-only directory         |
+| `/skills`  | Show or delete skills             |
 | `/help`    | Everything else                   |
 
 Commands with choices (`/approve`, `/sandbox`, `/server`, `/ctx`, `/bench`, `/effort`, `/theme`) open a menu when typed alone.
 
 Custom commands can be defined as Markdown files in `.hermeticus/commands/`.
+
+### Skills
+
+A skill is a procedure written down once: how to build and release this project, how to run its tests, a fix that took a while to find. Each skill is a folder with a `SKILL.md`:
+
+```markdown
+---
+name: release
+description: How to cut a release of this project
+---
+1. Bump the version in pyproject.toml and packaging/arch/PKGBUILD.
+2. ...
+```
+
+The agent sees only the names and descriptions (in its system prompt), reads a whole skill with its `skill` tool when the task calls for it, and saves a new or better one when it learns something worth repeating. You can also just ask it to ("save this as a skill").
+
+They live in two folders, the project's first: `.hermeticus/skills/` (this project) and `~/.config/hermeticus/skills/` (every project). Saving a project skill is a file edit like any other; saving to your own skills or deleting one always asks first. `/skills` lists them: enter shows one, `d` deletes it (or `/skills rm NAME`). Deleting a skill is deleting its folder, so a file manager or `rm -r` does the same. A new skill is listed from the next session on (the system prompt stays the same within a session, so its cache does too); `skills = false` turns them off.
 
 ### Zed
 

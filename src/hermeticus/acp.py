@@ -35,7 +35,7 @@ from .tools import ToolResult, clip
 
 PROTOCOL_VERSION = 1
 KINDS = {"read": "read", "ls": "read", "grep": "search", "edit": "edit", "write": "edit", "bash": "execute",
-         "todo": "think", "ask": "other"}
+         "todo": "think", "ask": "other", "skill": "think"}
 MODES = [  # id, name, description -> (mode, approve)
     ("ask", "Ask", "Ask before edits and commands"),
     ("edits", "Accept edits", "Edit files without asking, ask before commands"),
@@ -54,6 +54,7 @@ COMMANDS = [
     ("remember", "Add a line to AGENTS.md", "note"),
     ("effort", "How long the model thinks", "none | minimal | low | medium | high | max"),
     ("sandbox", "Network for the agent's shell", "strict | net"),
+    ("skills", "Skills: list them, show one, or delete one", "NAME | rm NAME"),
     ("server", "Model servers running here", ""),
     ("help", "Hermeticus commands", ""),
 ]
@@ -368,6 +369,22 @@ class Session:
             if arg in ("strict", "net"):
                 a.cfg.sandbox = a.sandbox.mode = arg
             out = f"Sandbox: {a.sandbox.describe()} (strict = no network)"
+        elif name == "skills":
+            from . import skills
+            what, _, rest = arg.partition(" ")
+            try:
+                if what in ("rm", "delete", "remove"):
+                    s = skills.delete(a.root, rest.strip())
+                    out = f"Deleted the skill **{s.name}** ({s.scope}): `{s.path}`"
+                elif arg:
+                    out = skills.use(a.root, arg)
+                else:
+                    found = skills.all_skills(a.root)
+                    out = ("**Skills**\n\n" + "\n".join(f"- `{s.name}` ({s.scope}): {s.description}" for s in found)
+                           if found else "No skills yet. The agent saves them as it learns; they live in "
+                           f"`{skills.project_dir(a.root)}` and `{skills.global_dir()}`.")
+            except (ValueError, OSError) as e:
+                out = str(e)
         elif name == "server":
             found = await srv.scan(a.cfg.url, headers=a.cfg.auth(a.cfg.url))
             rows = [f"- {d.kind} at {d.url}: {d.model or '?'}" + (f", context {d.n_ctx}" if d.n_ctx else "")
@@ -482,6 +499,9 @@ def title(name: str, args: dict) -> str:
         return "Update the task list"
     if name == "ask":
         return str(args.get("question", ""))[:200]
+    if name == "skill":
+        verb = {"use": "Read skill", "save": "Save skill", "delete": "Delete skill"}.get(str(args.get("action")), "Skill")
+        return f"{verb} {args.get('name', '')}" + (" (global)" if args.get("scope") == "global" else "")
     label = {"read": "Read", "ls": "List", "edit": "Edit", "write": "Write"}.get(name, name)
     return f"{label} {args.get('path', '')}".strip()
 

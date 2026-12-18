@@ -28,11 +28,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import skills
 from .config import DATA_DIR, Config
 from .hooks import Hooks
 from .llm import LlamaClient, OllamaClient, ServerError, ServerInfo, Timings, images_of, is_ollama, text_of
 from .sandbox import Sandbox
-from .tools import SCHEMAS, ToolResult, Tools, approval_key, needs_approval, normalize, parse_args
+from .tools import SCHEMAS, ToolResult, Tools, approval_key, needs_approval, normalize, parse_args, skill_is_edit
 
 SYSTEM = """You are Hermeticus, a coding agent in a terminal. Workspace: {cwd} ({os}).
 Use tools to act; do not guess file contents.
@@ -43,6 +44,7 @@ Use tools to act; do not guess file contents.
 - One step at a time. When done, reply with a short summary.
 - For tasks with 3+ steps, track them with todo and update it as you go.
 - If unsure what the user wants, call ask.
+- Learned a procedure worth repeating (build, release, a fix)? Save it with skill.
 - In PLAN mode: do not change anything; reply with a numbered plan.
 Be brief. No filler."""
 
@@ -224,6 +226,7 @@ class Agent:
         self.tools = Tools(self.sandbox, cfg.tool_output_chars, cfg.bash_timeout)
         self.tools.diagnostics = cfg.diagnostics
         self.tools.lsp = cfg.lsp
+        self.tools.skills = cfg.skills
         self.hooks = Hooks(self.tools, self.root, cfg.hooks)
         self.server = ServerInfo()
         self.stats = Stats()
@@ -241,7 +244,13 @@ class Agent:
     # ---- session ----
     def system_prompt(self) -> str:
         text = SYSTEM.format(cwd=self.root, os=f"{platform.system()} {platform.machine()}")
-        return text + (load_project_notes(self.root) if self.cfg.agents_md else "")
+        text += load_project_notes(self.root) if self.cfg.agents_md else ""
+        if self.cfg.skills:
+            try:
+                text += skills.listing(self.root)
+            except OSError:
+                pass
+        return text
 
     def reset(self) -> None:
         self.messages = [{"role": "system", "content": self.system_prompt()}]
@@ -495,10 +504,12 @@ class Agent:
             return ToolResult(f"user answered: {answer}" if answer else "user gave no answer")
         gated = needs_approval(name, args, self.allowed)
         if self.cfg.mode == "plan" and (name in ("write", "edit")
+                                        or (name == "skill" and args.get("action") != "use")
                                         or (name == "bash" and needs_approval(name, args, set()))):
             return ToolResult(f"error: {name} is blocked in PLAN mode. Only read/ls/grep and read-only "
                               "commands are allowed. Finish with a plan.", False)
-        auto = self.cfg.approve == "auto" or (self.cfg.approve == "edits" and name in ("write", "edit"))
+        auto = self.cfg.approve == "auto" or (self.cfg.approve == "edits" and (
+            name in ("write", "edit") or (name == "skill" and skill_is_edit(args))))
         if gated and not auto:
             t0 = time.monotonic()
             ans = await self.ui.confirm(name, args)

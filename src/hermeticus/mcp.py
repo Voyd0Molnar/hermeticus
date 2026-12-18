@@ -138,8 +138,11 @@ class Task:
             self.agent.tools.last_change = None
 
     async def confirm(self, name: str, args: dict) -> str:
-        if self.allow_commands:
+        if self.allow_commands and name == "bash":
             return "y"
+        if name == "skill":
+            return ("n:only the user can change their own skills (scope global) or delete skills; "
+                    "save it in this project (scope project) instead")
         return ("n:the agent that gave you this task did not allow commands (allow_commands is off). "
                 "Do without, and say in your answer what you would have run.")
 

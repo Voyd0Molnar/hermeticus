@@ -37,7 +37,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from . import __version__, mascot, themes
+from . import __version__, mascot, skills, themes
 from . import bench, gguf, setup, usage, zed
 from . import server as srv
 from .agent import Agent as _Agent
@@ -61,10 +61,10 @@ NERD = {"read": "\uf15c", "ls": "\uf07b", "grep": "\uf002", "edit": "\uf044", "w
         "bash": "\uf120", "todo": "\uf0ae", "ask": "\uf128", "ctx": "\uf080", "bolt": "\uf0e7",
         "clock": "\uf017", "files": "\uf0c5", "server": "\uf233", "branch": "\ue0a0", "folder": "\uf07c",
         "chip": "\uf2db", "build": "\uf0ad", "plan": "\uf0eb", "edits": "\uf040", "auto": "\uf0e7",
-        "lock": "\uf023", "user": "\uf007", "think": "\uf0eb"}
+        "lock": "\uf023", "user": "\uf007", "think": "\uf0eb", "skill": "\uf02d"}
 PLAIN = {"branch": "⎇", "clock": "⏱"}
 LABEL = {"read": "Read", "ls": "List", "grep": "Search", "edit": "Update", "write": "Write",
-         "bash": "Bash", "todo": "Update Todos", "ask": "Ask"}
+         "bash": "Bash", "todo": "Update Todos", "ask": "Ask", "skill": "Skill"}
 
 COMMANDS: list[tuple[str, str]] = [
     ("help", "Show commands and shortcuts"),
@@ -91,6 +91,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("image", "Attach the clipboard's image (or /image PATH) to your next message"),
     ("commit", "Commit everything with a message written by the model (you confirm) · /commit MSG"),
     ("hooks", "Hooks from hooks.toml: list · /hooks trust"),
+    ("skills", "Skills: enter shows one, d deletes it · /skills rm NAME"),
     ("copy", "Copy the last answer to the clipboard"),
     ("effort", "Thinking budget: none … max"),
     ("theme", "Switch color theme"),
@@ -284,6 +285,9 @@ def tool_args(name: str, args: dict) -> str:
     if name == "grep":
         where = f', path: "{args["path"]}"' if args.get("path") not in (None, "", ".") else ""
         return f'pattern: "{args.get("pattern", "")}"{where}'
+    if name == "skill":
+        scope = " · global" if args.get("scope") == "global" else ""
+        return f"{args.get('action', '')} {args.get('name', '')}{scope}".strip()
     return ""
 
 
@@ -454,6 +458,19 @@ class PermissionScreen(Box):
             if len(lines) > 14:
                 body += f"\n[dim]… +{len(lines) - 14} lines[/]"
             title, what = "Create file", "file edits"
+        elif self.tool == "skill":
+            where = "your own skills (every project)" if a.get("scope") == "global" else "this project's skills"
+            if a.get("action") == "delete":
+                body = f"Delete the skill [b]{escape(str(a.get('name')))}[/] from {where}"
+                title, what = "Delete skill", "skill changes"
+            else:
+                lines = str(a.get("content", "")).splitlines()
+                body = (f"[b]{escape(str(a.get('name')))}[/] [dim]→ {where}[/]\n"
+                        f"[i]{escape(str(a.get('description', '')))}[/]\n"
+                        + "\n".join(f"[dim]{i:>3}[/] {escape(l)}" for i, l in enumerate(lines[:12], 1)))
+                if len(lines) > 12:
+                    body += f"\n[dim]… +{len(lines) - 12} lines[/]"
+                title, what = "Save skill", "skill changes"
         else:
             cmd = str(a.get("cmd", ""))
             body = f"[b]{escape(cmd)}[/]\n[dim]sandbox: {self.sandbox}[/]"
@@ -662,9 +679,13 @@ class SessionScreen(PickerScreen):
     HINT = "[dim]↑↓ select · enter resume · [b]d[/b] delete · esc cancel[/]"
     BINDINGS = [Binding("d", "delete", show=False), Binding("delete", "delete", show=False)]
 
-    def __init__(self, title: str, items: list[tuple[str, str]], delete):
+    def __init__(self, title: str, items: list[tuple[str, str]], delete,
+                 question: str = "Delete this session for good? It cannot be undone.", hint: str = ""):
         super().__init__(title, items)
-        self.delete = delete                      # path -> error text ('' when deleted)
+        self.delete = delete                      # value -> error text ('' when deleted)
+        self.question = question
+        if hint:
+            self.HINT = hint
 
     def action_delete(self) -> None:
         ol = self.query_one("#pick", OptionList)
@@ -685,7 +706,7 @@ class SessionScreen(PickerScreen):
                 return
             ol.set_options([Option(lb) for lb, _ in self.items])
             ol.highlighted = min(i, len(self.items) - 1)
-        self.app.push_screen(PickerScreen("Delete this session for good? It cannot be undone.",
+        self.app.push_screen(PickerScreen(self.question,
                                           [("Keep it", ""), (f"[$error]Delete[/]  {label}", "y")]), confirmed)
 
 
@@ -2348,6 +2369,8 @@ class HermeticusApp(App):
                 a.tools.changes.clear()
                 await self.query_one("#log", VerticalScroll).remove_children()
                 await self._mount(self._welcome_box())
+            case "skills":
+                await self.skills_command(arg)
             case "resume" | "sessions":
                 sessions = (a.sessions(a.root) if cmd == "resume" else []) or a.sessions()
                 if not sessions:
@@ -2482,6 +2505,50 @@ class HermeticusApp(App):
                 first, _, rest = text.partition("\n")
                 desc = first.lstrip("# ").strip()[:60]
                 self.custom[f.stem] = (desc, rest.strip() or first)
+
+    async def skills_command(self, arg: str) -> None:
+        """/skills: pick one to read (enter) or delete (d); /skills NAME shows it; /skills rm NAME."""
+        root = self.agent.root
+        sub, _, rest = arg.partition(" ")
+        try:
+            if sub in ("rm", "delete", "remove"):
+                name, _, scope = rest.strip().partition(" ")
+                s = skills.delete(root, name, scope.strip() if scope.strip() in ("project", "global") else "")
+                await self.info(f"deleted skill {s.name} ({s.scope}): {short_path(s.path, 60)}")
+                return
+            if arg:
+                await self.note(skills.use(root, arg))
+                return
+        except (ValueError, OSError) as e:
+            await self.info(str(e))
+            return
+        found = skills.all_skills(root)
+        where = (f"{short_path(skills.project_dir(root), 40)} · {short_path(skills.global_dir(), 40)}")
+        if not found:
+            await self.info(f"no skills yet. The agent saves them as it learns (or ask it to); "
+                            f"they live in {where}, one folder each with a SKILL.md")
+            return
+        items = [(f"{escape(s.name)}  [dim]{escape(s.description[:70])} · {s.scope}[/]", f"{s.scope}:{s.name}")
+                 for s in found]
+
+        def delete(value: str) -> str:
+            scope, _, name = value.partition(":")
+            try:
+                skills.delete(root, name, scope)
+            except (ValueError, OSError) as e:
+                return str(e)
+            return ""
+
+        async def show(value: str | None) -> None:
+            if value:
+                scope, _, name = value.partition(":")
+                s = skills.find(root, name, scope)
+                if s:
+                    await self.note(f"`{short_path(s.file, 70)}`\n\n" + s.file.read_text("utf-8", "replace")[:6000])
+        self.push_screen(SessionScreen(f"Skills ({where})", items, delete,
+                                       "Delete this skill? Its folder is removed for good.",
+                                       "[dim]↑↓ select · enter show · [b]d[/b] delete · esc close[/]"),
+                         lambda v: self.run_worker(show(v)))
 
     def _delete_session(self, path: str) -> str:
         """Delete a saved session and its prompt cache. Returns why not, or ''."""

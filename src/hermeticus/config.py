@@ -95,6 +95,7 @@ class Config:
     keep_reasoning: bool = True      # send reasoning_content back -> prompt prefix stays byte-identical
                                      # -> KV cache is reused (critical for SWA models without --swa-full)
     auto_compact: float = 0.80       # compact history above this fraction of n_ctx (0 = off)
+    skills: bool = True              # skills: listed in the system prompt, the agent reads and writes them
     agents_md: bool = True           # include AGENTS.md / CLAUDE.md from workdir (max 3 KB)
     bash_timeout: int = 120
     lsp: bool = True                 # diagnostics from a language server (clangd, pyright, rust-analyzer, …) if installed
