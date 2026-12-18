@@ -29,6 +29,7 @@ Supports [llama.cpp](https://github.com/ggml-org/llama.cpp), [Ollama](https://ol
 - Image attachments for multimodal models.
 - Custom commands, hooks and themes.
 - Works inside [Zed](https://zed.dev)'s agent panel (Agent Client Protocol).
+- A tool for IBM Bob (MCP): Bob hands tasks to the local model.
 
 ## Requirements
 
@@ -130,6 +131,28 @@ The entry it adds to Zed's `settings.json`:
 ```
 
 It works on the project Zed has open, in the same sandbox, with the same settings and server profiles. Zed shows the messages, the tool calls with their diffs and the task list, and asks for the approvals. The modes (ask, accept edits, plan, auto) are in Zed's mode menu. Hermeticus's commands are in Zed's `/` menu (`/undo`, `/compact`, `/context`, `/diff`, `/effort`, your own commands, …), and a thread reopened from Zed's history continues where it stopped, with its prompt cache.
+
+### IBM Bob
+
+Bob cannot run another agent, but it calls MCP tools. `hermeticus bob [DIR]` adds Hermeticus to the project's `.bob/mcp.json` (other servers stay; the old file is kept as `mcp.json.bak`):
+
+```json
+{
+  "mcpServers": {
+    "hermeticus": {
+      "command": "/usr/bin/hermeticus",
+      "args": ["mcp", "--root", "/home/you/project"],
+      "cwd": "/home/you/project",
+      "alwaysAllow": ["hermeticus_status"],
+      "disabled": false
+    }
+  }
+}
+```
+
+Bob then has two tools. `hermeticus_task` hands a task to the local model: Hermeticus works on it in the project, in its sandbox, and answers with what it found or did and a diff of each file it changed. `mode: "plan"` only reads; commands run only with `allow_commands: true`, which Bob shows you when it asks to use the tool. The answer ends with a session id; passing it back continues the same conversation. `hermeticus_status` says which model would answer and whether its server is running. A server that is not running starts only if `server_autostart` allows it without asking.
+
+A local model takes longer than Bob's default MCP timeout of one minute: raise it in Bob's MCP settings (up to 5 minutes).
 
 ## Sandboxing
 
