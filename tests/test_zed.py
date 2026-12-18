@@ -66,7 +66,8 @@ def test_register_keeps_the_rest_and_reads_back(fake_zed, before):
     if "keep vim" in before:
         assert "// keep vim" in path.read_text()                   # comments stay
     assert zed.register() == ""                                     # once is enough
-    assert path.read_text().count('"Hermeticus"') == 1 and path.read_text().count('"hermeticus"') == 1
+    text = path.read_text()                                         # each entry once (args may say hermeticus too)
+    assert text.count('"Hermeticus": {') == 1 and text.count('"hermeticus": {') == 1
 
 
 def test_register_adds_only_the_mcp_server_to_an_older_setup(fake_zed):
