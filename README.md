@@ -47,7 +47,7 @@ I use Hermeticus on Linux; macOS and FreeBSD I only test in CI. FreeBSD works wi
 
 ## Installation
 
-Packages for Arch Linux, Debian and Ubuntu, Fedora, FreeBSD and macOS are on the [releases page](https://github.com/Re-V0/hermeticus/releases). Apart from the Arch one, they bring their own Python libraries and need only Python 3.11 or newer.
+Packages for Arch Linux, Debian and Ubuntu, Fedora, FreeBSD and macOS are on the [releases page](https://github.com/Voyd0Molnar/hermeticus/releases). Apart from the Arch one, they bring their own Python libraries and need only Python 3.11 or newer.
 
 ```sh
 sudo pacman -U hermeticus-*-any.pkg.tar.zst      # Arch Linux

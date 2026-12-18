@@ -27,7 +27,7 @@ Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Depends: python3 (>= 3.11), bubblewrap
 Recommends: ripgrep
 Suggests: wl-clipboard, xclip
-Homepage: https://github.com/Re-V0/hermeticus
+Homepage: https://github.com/Voyd0Molnar/hermeticus
 Description: Lightweight terminal coding agent for local models
  Works with llama.cpp and Ollama. The agent is confined to its project
  directory; its shell runs in bubblewrap.

@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/Re-V0/hermeticus"
+Repository = "https://github.com/Voyd0Molnar/hermeticus"
 Funding = "https://buymeacoffee.com/voyd0molnar"
 
 [project.scripts]

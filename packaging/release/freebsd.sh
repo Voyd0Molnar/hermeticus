@@ -22,7 +22,7 @@ origin: devel/hermeticus
 comment: "Lightweight terminal coding agent for local models"
 desc: "Works with llama.cpp and Ollama. Without bubblewrap, which is for Linux, the agent has no shell; its file tools stay in the project directory."
 maintainer: "bird_of_hermes77@disroot.org"
-www: "https://github.com/Re-V0/hermeticus"
+www: "https://github.com/Voyd0Molnar/hermeticus"
 prefix: "/usr/local"
 licenselogic: single
 licenses: [MPL20]

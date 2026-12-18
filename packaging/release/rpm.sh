@@ -21,7 +21,7 @@ Version: $version
 Release: 1
 Summary: Lightweight terminal coding agent for local models
 License: MPL-2.0
-URL: https://github.com/Re-V0/hermeticus
+URL: https://github.com/Voyd0Molnar/hermeticus
 BuildArch: noarch
 AutoReqProv: no
 Requires: python3 >= 3.11, bubblewrap
