@@ -4,8 +4,8 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""`hermeticus mcp`: Hermeticus as a Model Context Protocol server, for agents that cannot run another
-agent but can call MCP tools (IBM Bob, and any other MCP client). JSON-RPC 2.0, one message per line
+"""`hermeticus mcp`: Hermeticus as a Model Context Protocol server, for agents that call MCP tools:
+IBM Bob, Zed's own agent, Claude Code, or any other MCP client. JSON-RPC 2.0, one message per line
 on stdin/stdout; anything else goes to stderr.
 
 The calling agent hands a task to the local model: Hermeticus works on it in the project directory,
@@ -61,6 +61,9 @@ TOOLS = [
                                                "are refused."},
              "session": {"type": "string",
                          "description": "Continue an earlier hermeticus_task conversation (its session id)."},
+             "project": {"type": "string",
+                         "description": "Absolute path of the project directory to work in (the one you have "
+                                        "open). Needed when the server was not started in it."},
          },
          "required": ["task"],
          "additionalProperties": False},
@@ -69,12 +72,15 @@ TOOLS = [
      "title": "Local model and sandbox status",
      "description": "Which local model Hermeticus would use (server, model, context size), whether its "
                     "server is running, and the project directory and sandbox it works in.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "inputSchema": {"type": "object", "properties": {
+         "project": {"type": "string", "description": "Absolute path of the project directory (optional)."}},
+         "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
 ]
 INSTRUCTIONS = ("Hermeticus runs a local model on this machine. hermeticus_task hands it a task in this "
                 "project; it works in a sandbox and returns its answer and diffs. Check hermeticus_status "
-                "first if you are not sure a local model is available.")
+                "first if you are not sure a local model is available. Pass project (the absolute path of the "
+                "project you have open) unless this server was started in it.")
 
 
 def log(*a: Any) -> None:
@@ -292,9 +298,15 @@ class Connection:
             t.agent.save()
             await t.agent.close()
 
-    async def workspace(self) -> Path:
-        """The project: --root, else the directory the client started us in, else the client's first
-        root (MCP roots). Never $HOME or /: the sandbox refuses those."""
+    async def workspace(self, project: str = "") -> Path:
+        """The project: --root, else the calling agent's project argument, else the directory the client
+        started us in, else the client's first root (MCP roots). Never $HOME or /: the sandbox refuses
+        those."""
+        if project:
+            p = check_project(project)
+            if self.root and p != self.root:
+                raise SandboxError(f"this server works only in {self.root} (started with --root)")
+            return p
         if self.root:
             return self.root
         cwd = Path.cwd().resolve()
@@ -353,8 +365,9 @@ class Connection:
 
     async def call(self, name: str, args: dict, token: Any) -> tuple[str, bool]:
         """A tool call: (text for the calling agent, is it an error)."""
+        project = str(args.get("project") or "").strip()
         if name == "hermeticus_status":
-            return await self.status(), False
+            return await self.status(project), False
         if name != "hermeticus_task":
             return f"unknown tool: {name}", True
         text = str(args.get("task", "")).strip()
@@ -367,7 +380,7 @@ class Connection:
                 return f"no session {sid!r} in this connection: start a new one without session", True
         else:
             try:
-                t = Task(self, await self.workspace())
+                t = Task(self, await self.workspace(project))
             except SandboxError as e:
                 return f"Hermeticus cannot work here: {e}", True
             self.tasks[t.sid] = t
@@ -381,9 +394,9 @@ class Connection:
         finally:
             t.agent.save()
 
-    async def status(self) -> str:
+    async def status(self, project: str = "") -> str:
         try:
-            root = await self.workspace()
+            root = await self.workspace(project)
             cfg = Config.load()
             cfg.workdir = str(root)
             from .sandbox import Sandbox
@@ -407,6 +420,32 @@ class Connection:
         if others:
             lines.append("also running: " + ", ".join(f"{d.kind} {d.model or '?'} at {d.url}" for d in others))
         return "\n".join(lines)
+
+
+def check_project(project: str) -> Path:
+    """A project directory another agent names: it must exist, and it must look like a project, not a
+    place it could use the local model to read (not $HOME or /, nothing hidden like ~/.ssh, and under
+    your home unless it is a git repository)."""
+    p = Path(project).expanduser()
+    if not p.is_absolute():
+        raise SandboxError(f"project must be an absolute path, not {project!r}")
+    p = p.resolve()
+    if not p.is_dir():
+        raise SandboxError(f"no such directory: {p}")
+    if too_broad(p):
+        raise SandboxError(f"refusing to work in {p}: name a project directory")
+    if any(part.startswith(".") for part in p.parts):
+        raise SandboxError(f"refusing to work in {p}: a hidden directory is not a project")
+    if not p.is_relative_to(Path.home().resolve()) and not (p / ".git").exists():
+        raise SandboxError(f"refusing to work in {p}: outside your home directory and not a git repository")
+    return p
+
+
+def zed_command() -> tuple[str, list[str]]:
+    """How Zed should start this Hermeticus as an MCP server (the project comes with each call)."""
+    from .zed import agent_command
+    cmd, args = agent_command()
+    return cmd, [a for a in args if a != "acp"] + ["mcp"]
 
 
 # ---- registering Hermeticus in IBM Bob ----

@@ -29,7 +29,7 @@ Supports [llama.cpp](https://github.com/ggml-org/llama.cpp), [Ollama](https://ol
 - Image attachments for multimodal models.
 - Skills the agent writes for itself, custom commands, hooks and themes.
 - Works inside [Zed](https://zed.dev)'s agent panel (Agent Client Protocol).
-- A tool for IBM Bob (MCP): Bob hands tasks to the local model.
+- An MCP server, so other agents (IBM Bob, Zed's own agent, Claude Code, …) can hand tasks to the local model.
 
 ## Requirements
 
@@ -133,7 +133,7 @@ They live in two folders, the project's first: `.hermeticus/skills/` (this proje
 
 ### Zed
 
-`/zed` (or `hermeticus zed [DIR]` from a shell) opens the project in Zed, with Hermeticus already added to Zed's agents: in the agent panel, `+` then Hermeticus. `/zed FILE:LINE` opens a file too. Zed's other settings and comments stay as they are; a copy of the file is kept next to it.
+`/zed` (or `hermeticus zed [DIR]` from a shell) opens the project in Zed, with Hermeticus already added to Zed's agents: in the agent panel, `+` then Hermeticus. It is added as an MCP server too (see below), so Zed's own agent can hand work to the local model. `/zed FILE:LINE` opens a file too. Zed's other settings and comments stay as they are; a copy of the file is kept next to it.
 
 The entry it adds to Zed's `settings.json`:
 
@@ -150,9 +150,18 @@ The entry it adds to Zed's `settings.json`:
 
 It works on the project Zed has open, in the same sandbox, with the same settings and server profiles. Zed shows the messages, the tool calls with their diffs and the task list, and asks for the approvals. The modes (ask, accept edits, plan, auto) are in Zed's mode menu. Hermeticus's commands are in Zed's `/` menu (`/undo`, `/compact`, `/context`, `/diff`, `/effort`, your own commands, …), and a thread reopened from Zed's history continues where it stopped, with its prompt cache.
 
-### IBM Bob
+### MCP: a tool for other agents
 
-Bob cannot run another agent, but it calls MCP tools. `hermeticus bob [DIR]` adds Hermeticus to the project's `.bob/mcp.json` (other servers stay; the old file is kept as `mcp.json.bak`):
+`hermeticus mcp` is a Model Context Protocol server (stdio), so any agent that calls MCP tools can hand work to your local model. It has two tools:
+
+- `hermeticus_task`: a task for the local model. Hermeticus works on it in the project, in its sandbox, and answers with what it found or did and a diff of each file it changed. `mode: "plan"` only reads; commands run only with `allow_commands: true`, which the calling agent's approval prompt shows you. The answer ends with a session id; passing it back continues the same conversation.
+- `hermeticus_status`: which model would answer, whether its server is running, the project and the sandbox.
+
+The project is the one given with `--root`, else the one the calling agent names (`project`, an absolute path), else the directory the server was started in. A named project must exist and look like one: not your home or `/`, nothing hidden (such as `~/.ssh`), and under your home unless it is a git repository. A model server that is not running starts only if `server_autostart` allows it without asking; nobody can answer a question there. The model may ask the calling agent nothing either: it decides and says what it assumed. Progress goes out with each step (`notifications/progress`), and cancelling the call stops the task.
+
+A local model takes longer than most clients' default MCP timeout (a minute in IBM Bob and in Zed): raise it.
+
+**IBM Bob.** Bob cannot run another agent, but it calls MCP tools. `hermeticus bob [DIR]` adds Hermeticus to the project's `.bob/mcp.json` (other servers stay; the old file is kept as `mcp.json.bak`):
 
 ```json
 {
@@ -168,9 +177,19 @@ Bob cannot run another agent, but it calls MCP tools. `hermeticus bob [DIR]` add
 }
 ```
 
-Bob then has two tools. `hermeticus_task` hands a task to the local model: Hermeticus works on it in the project, in its sandbox, and answers with what it found or did and a diff of each file it changed. `mode: "plan"` only reads; commands run only with `allow_commands: true`, which Bob shows you when it asks to use the tool. The answer ends with a session id; passing it back continues the same conversation. `hermeticus_status` says which model would answer and whether its server is running. A server that is not running starts only if `server_autostart` allows it without asking.
+The timeout is in Bob's MCP settings (up to 5 minutes).
 
-A local model takes longer than Bob's default MCP timeout of one minute: raise it in Bob's MCP settings (up to 5 minutes).
+**Zed.** `/zed` adds it to Zed's `context_servers`; the agent names the project with each call:
+
+```json
+"context_servers": {
+  "hermeticus": { "command": "/usr/bin/hermeticus", "args": ["mcp"], "env": {} }
+}
+```
+
+Its tools show as `mcp:hermeticus:hermeticus_task` in Zed's tool permissions; the timeout is `context_server_timeout` (seconds, up to 600).
+
+**Others** (Claude Code, an MCP inspector, …): start `hermeticus mcp --root /path/to/project`, for example `claude mcp add hermeticus -- hermeticus mcp --root "$PWD"`.
 
 ## Sandboxing
 

@@ -5,7 +5,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Zed from Hermeticus: `/zed` and `hermeticus zed` open the project in Zed, with Hermeticus already
-registered as an agent in Zed's settings (agent_servers), so its agent panel offers it right away.
+registered in Zed's settings twice: as an agent (agent_servers), so its agent panel offers it right
+away, and as an MCP server (context_servers), so Zed's own agent can hand tasks to the local model.
 
 Zed's settings.json is JSON with comments and trailing commas. It is changed by inserting text (the
 user's comments and layout stay), checked afterwards, and put back if the result does not read."""
@@ -20,6 +21,7 @@ import sys
 from pathlib import Path
 
 NAME = "Hermeticus"
+NAME_MCP = "hermeticus"                 # the MCP server (its tools show as mcp:hermeticus:...)
 BINARIES = ("zeditor", "zed", "zedit", "zed-editor")      # Arch packages it as zeditor
 
 
@@ -80,39 +82,60 @@ def _entry(indent: str) -> str:
             f'{inner}"args": {json.dumps(args)},\n{inner}"env": {{}}\n{indent}}}')
 
 
-def register(path: Path | None = None) -> str:
-    """Add Hermeticus to Zed's agent_servers. Returns what was done ('' when it was already there).
-    Raises ValueError when the settings file cannot be read as JSON (it is then left as it was)."""
-    path = path or settings_path()
-    text = path.read_text() if path.exists() else ""
-    data = loads_jsonc(text) if text.strip() else {}
-    if not isinstance(data, dict):
-        raise ValueError(f"{path} is not a JSON object")
-    servers = data.get("agent_servers")
-    if isinstance(servers, dict) and NAME in servers:
-        return ""
+def _mcp_entry(indent: str) -> str:
+    from .mcp import zed_command
+    cmd, args = zed_command()
+    inner = indent + "  "
+    return (f'{indent}"{NAME_MCP}": {{\n{inner}"command": {json.dumps(cmd)},\n'
+            f'{inner}"args": {json.dumps(args)},\n{inner}"env": {{}}\n{indent}}}')
+
+
+def _insert(text: str, data: dict, section: str, entry: str, key: str, path: Path) -> str | None:
+    """text with entry added under section (None when key is already there)."""
+    servers = data.get(section)
+    if isinstance(servers, dict) and key in servers:
+        return None
     if not text.strip():
-        new = "{\n  \"agent_servers\": {\n" + _entry("    ") + "\n  }\n}\n"
-    elif isinstance(servers, dict):
-        m = re.search(r'"agent_servers"\s*:\s*\{', text)
+        return "{\n  \"" + section + "\": {\n" + entry + "\n  }\n}\n"
+    if isinstance(servers, dict):
+        m = re.search(r'"' + section + r'"\s*:\s*\{', text)
         if not m:
-            raise ValueError(f"cannot find agent_servers in {path}")
+            raise ValueError(f"cannot find {section} in {path}")
         comma = "," if servers else ""
-        new = text[:m.end()] + "\n" + _entry("    ") + comma + text[m.end():]
-    else:
-        end = text.rstrip().rfind("}")
-        before = text[:end].rstrip()
-        # a comma after the previous setting, unless there is one already (Zed allows trailing ones)
-        sep = "" if before.endswith(("{", ",")) else ","
-        new = (before + sep + "\n  \"agent_servers\": {\n" + _entry("    ") + "\n  }\n" + text[end:])
-    loads_jsonc(new)                                  # never leave a file Zed cannot read
+        return text[:m.end()] + "\n" + entry + comma + text[m.end():]
+    end = text.rstrip().rfind("}")
+    before = text[:end].rstrip()
+    # a comma after the previous setting, unless there is one already (Zed allows trailing ones)
+    sep = "" if before.endswith(("{", ",")) else ","
+    return before + sep + "\n  \"" + section + "\": {\n" + entry + "\n  }\n" + text[end:]
+
+
+def register(path: Path | None = None) -> str:
+    """Add Hermeticus to Zed's agent_servers and context_servers. Returns what was done ('' when both
+    were there). Raises ValueError when the settings file cannot be read as JSON (it is then left as
+    it was)."""
+    path = path or settings_path()
+    old = text = path.read_text() if path.exists() else ""
+    added = []
+    for section, entry, key, what in (("agent_servers", _entry("    "), NAME, "agents"),
+                                      ("context_servers", _mcp_entry("    "), NAME_MCP, "MCP servers")):
+        data = loads_jsonc(text) if text.strip() else {}
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} is not a JSON object")
+        new = _insert(text, data, section, entry, key, path)
+        if new is not None:
+            loads_jsonc(new)                          # never leave a file Zed cannot read
+            text = new
+            added.append(what)
+    if not added:
+        return ""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if text:
+    if old:
         backup = path.with_name(path.name + ".bak-hermeticus")
         if not backup.exists():
-            backup.write_text(text)
-    path.write_text(new)
-    return f"added {NAME} to Zed's agents in {path}"
+            backup.write_text(old)
+    path.write_text(text)
+    return f"added {NAME} to Zed's {' and '.join(added)} in {path}"
 
 
 def open_in_zed(root: Path, target: str = "") -> str:
@@ -134,7 +157,8 @@ def open_project(root: Path, target: str = "") -> list[str]:
     out = []
     try:
         if done := register():
-            out.append(done + ": in Zed's agent panel, + then " + NAME)
+            out.append(done + ": in Zed's agent panel, + then " + NAME + "; Zed's own agent can also hand "
+                       "tasks to the local model (hermeticus_task)")
     except (ValueError, OSError) as e:
         out.append(f"Zed settings not changed: {e}")
     out.append(open_in_zed(root, target) or f"opened {root}" + (f" ({target})" if target else "") + " in Zed")

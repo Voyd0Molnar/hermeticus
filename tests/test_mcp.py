@@ -194,3 +194,31 @@ def test_register_bob_refuses_broken_json_and_home(ws):
         mcp.register_bob(ws)
     with pytest.raises(ValueError, match="not a project"):
         mcp.register_bob(Path.home())
+
+
+def test_the_calling_agent_names_the_project(server, tmp_path, ws):
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / ".hidden" / ".git").mkdir()
+    c = Client(server, tmp_path, cwd=tmp_path)                       # Zed: no --root, no roots
+    try:
+        c.start()
+        text, err = c.tool("hermeticus_status", {"project": str(ws)})
+        assert not err and f"project: {ws}" in text
+        text, err = c.tool("hermeticus_task", {"task": "edit it", "project": str(ws)})
+        assert not err and (ws / "hello.txt").exists()
+        for bad, why in ((str(tmp_path / ".hidden"), "hidden"), ("ws", "absolute"),
+                         (str(tmp_path / "outside"), "not a git repository"), (str(tmp_path / "nope"), "no such")):
+            text, err = c.tool("hermeticus_task", {"task": "look around", "project": bad})
+            assert err and why in text, (bad, text)
+    finally:
+        c.close()
+
+
+def test_root_wins_over_another_project(bob, tmp_path, ws):
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    bob.start()
+    text, err = bob.tool("hermeticus_task", {"task": "look around", "project": str(other)})
+    assert err and "--root" in text
+    _, err = bob.tool("hermeticus_status", {"project": str(ws)})
+    assert not err

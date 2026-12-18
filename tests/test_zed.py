@@ -55,15 +55,30 @@ def test_register_keeps_the_rest_and_reads_back(fake_zed, before):
     after = zed.loads_jsonc(path.read_text())
     entry = after["agent_servers"]["Hermeticus"]
     assert entry["type"] == "custom" and entry["args"][-1] == "acp" and Path(entry["command"]).exists()
+    mcp = after["context_servers"]["hermeticus"]                    # and Zed's own agent gets its tools
+    assert mcp["args"][-1] == "mcp" and "--root" not in mcp["args"] and Path(mcp["command"]).exists()
     if before:
         old = zed.loads_jsonc(before)
-        assert {k: v for k, v in after.items() if k != "agent_servers"} == {k: v for k, v in old.items() if k != "agent_servers"}
+        ours = ("agent_servers", "context_servers")
+        assert {k: v for k, v in after.items() if k not in ours} == {k: v for k, v in old.items() if k not in ours}
         assert all(after["agent_servers"][k] == v for k, v in (old.get("agent_servers") or {}).items())
         assert path.with_name("settings.json.bak-hermeticus").read_text() == before
     if "keep vim" in before:
         assert "// keep vim" in path.read_text()                   # comments stay
     assert zed.register() == ""                                     # once is enough
-    assert path.read_text().count('"Hermeticus"') == 1
+    assert path.read_text().count('"Hermeticus"') == 1 and path.read_text().count('"hermeticus"') == 1
+
+
+def test_register_adds_only_the_mcp_server_to_an_older_setup(fake_zed):
+    path = zed.settings_path()
+    path.parent.mkdir(parents=True)
+    path.write_text('{\n  "agent_servers": {"Hermeticus": {"type": "custom", "command": "x"}},\n'
+                    '  "context_servers": {"github": {"command": "gh-mcp"}}\n}\n')
+    msg = zed.register()
+    assert "MCP servers" in msg and "agents" not in msg
+    after = zed.loads_jsonc(path.read_text())
+    assert after["agent_servers"]["Hermeticus"]["command"] == "x"             # left as it was
+    assert after["context_servers"]["github"] == {"command": "gh-mcp"} and "hermeticus" in after["context_servers"]
 
 
 def test_a_broken_settings_file_is_left_alone(fake_zed):
