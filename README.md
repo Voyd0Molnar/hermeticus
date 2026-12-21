@@ -112,6 +112,8 @@ hermeticus . --plan
 
 Commands with choices (`/approve`, `/sandbox`, `/server`, `/ctx`, `/bench`, `/effort`, `/theme`) open a menu when typed alone.
 
+`/effort` sets how hard the model thinks, from `none` to `max`. A model that knows fewer levels gets the nearest one it has: gpt-oss has only low, medium and high, so `none` runs as low and `max` as high.
+
 Custom commands can be defined as Markdown files in `.hermeticus/commands/`.
 
 ### Skills

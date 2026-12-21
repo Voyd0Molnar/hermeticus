@@ -48,8 +48,11 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/show":
             caps = ["completion", "tools"] + (["thinking"] if STATE["thinking"] else []) + \
                 (["vision"] if STATE["vision"] else [])
-            self._json({"model_info": INFO, "capabilities": caps,
-                        "details": {"quantization_level": "Q4_K_M", "parameter_size": "7B"}})
+            show = {"model_info": INFO, "capabilities": caps,
+                    "details": {"quantization_level": "Q4_K_M", "parameter_size": "7B"}}
+            if STATE.get("think_values"):
+                show["thinking"] = {"values": STATE["think_values"], "default": "medium"}
+            self._json(show)
             return
         if self.path == "/api/generate":
             STATE["generate"].append(body)
@@ -93,7 +96,7 @@ class H(BaseHTTPRequestHandler):
 
 
 def start() -> ThreadingHTTPServer:
-    STATE.update(requests=[], generate=[], loaded=[], thinking=False, models=["qwen-mock:7b"], vision=False)
+    STATE.update(requests=[], generate=[], loaded=[], thinking=False, models=["qwen-mock:7b"], vision=False, think_values=[])
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv

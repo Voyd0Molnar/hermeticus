@@ -261,12 +261,28 @@ def test_nerd_font_default(monkeypatch, env, expected):
 
 
 # ---------------------------------------------------------------- other models, servers with a key
+GPT_OSS = '{%- if reasoning_effort is not defined %}{%- set reasoning_effort = "medium" %}{%- endif %}' \
+          '{{- "Reasoning: " + reasoning_effort + "\\n\\n" }}'       # the gist of gpt-oss's own template
+
+
+@pytest.mark.parametrize("effort,levels,out", [
+    ("max", ("low", "medium", "high"), "high"), ("none", ("low", "medium", "high"), "low"),
+    ("high", ("low", "medium", "high"), "high"), ("max", (), "max"), ("", ("low",), ""),
+    ("turbo", ("low", "high"), "turbo"), ("medium", ("low", "high"), "low"), ("max", ("odd",), "max")])
+def test_effort_level_picks_the_models_nearest(effort, levels, out):
+    from hermeticus.llm import effort_level
+    assert effort_level(effort, levels) == out
+
+
 @pytest.mark.parametrize("template,effort,kw", [
     ("{{ reasoning_effort }}", "low", {"reasoning_effort": "low"}),
     ("{{ reasoning_effort }}{{ enable_thinking }}", "none", {"reasoning_effort": "none"}),
     ("{% if enable_thinking %}", "none", {"enable_thinking": False}),
     ("{% if enable_thinking %}", "high", {"enable_thinking": True}),
-    ("", "low", {"reasoning_effort": "low"}), ("{% if enable_thinking %}", "", {})])
+    ("", "low", {"reasoning_effort": "low"}), ("{% if enable_thinking %}", "", {}),
+    (GPT_OSS, "max", {"reasoning_effort": "high"}), (GPT_OSS, "none", {"reasoning_effort": "low"}),
+    (GPT_OSS, "minimal", {"reasoning_effort": "low"}), (GPT_OSS, "medium", {"reasoning_effort": "medium"}),
+    ("{{ reasoning_effort }}", "max", {"reasoning_effort": "max"})])
 def test_effort_speaks_the_templates_language(template, effort, kw):
     import httpx
     c = LlamaClient("http://x")

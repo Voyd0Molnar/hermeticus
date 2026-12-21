@@ -13,6 +13,19 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+EFFORTS = ("none", "minimal", "low", "medium", "high", "max")
+GPT_OSS_LEVELS = ("low", "medium", "high")      # gpt-oss writes "Reasoning: <effort>" into its prompt verbatim
+
+
+def effort_level(effort: str, levels: tuple[str, ...]) -> str:
+    """The model's own level closest to an effort: gpt-oss knows only low/medium/high, so none and
+    minimal become low and max becomes high. Without a list of levels the effort goes as it is."""
+    known = [x for x in levels if x in EFFORTS]
+    if not effort or effort in levels or effort not in EFFORTS or not known:
+        return effort
+    i = EFFORTS.index(effort)
+    return min(known, key=lambda x: (abs(EFFORTS.index(x) - i), EFFORTS.index(x)))
+
 
 class ServerError(RuntimeError):
     """llama-server reported an error. `partial` is the assistant message streamed before an
@@ -94,6 +107,7 @@ class LlamaClient:
         self.url = url.rstrip("/")
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0), headers=headers)
         self.thinking_switch = False     # the chat template has enable_thinking, not reasoning_effort (Qwen3, ...)
+        self.effort_levels: tuple[str, ...] = ()   # the only reasoning_effort values the template knows
 
     def template_kwargs(self, effort: str) -> dict:
         """chat_template_kwargs for an effort level, in the words the model's template understands."""
@@ -101,7 +115,7 @@ class LlamaClient:
             return {}
         if self.thinking_switch:
             return {"enable_thinking": effort not in ("none", "minimal")}
-        return {"reasoning_effort": effort}
+        return {"reasoning_effort": effort_level(effort, self.effort_levels)}
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -127,6 +141,8 @@ class LlamaClient:
             si.caps = p.get("chat_template_caps") or {}
             template = str(p.get("chat_template") or "")
             self.thinking_switch = "enable_thinking" in template and "reasoning_effort" not in template
+            gpt_oss = "reasoning_effort" in template and "Reasoning: " in template
+            self.effort_levels = GPT_OSS_LEVELS if gpt_oss else ()
             si.vision = bool((p.get("modalities") or {}).get("vision"))      # llama-server with --mmproj
             si.n_ctx = si.n_ctx or (p.get("default_generation_settings") or {}).get("n_ctx", 0)
         except (httpx.HTTPError, ValueError):
@@ -331,6 +347,7 @@ class OllamaClient:
         self.train = 0                      # the model's trained context (from /api/show)
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0), headers=headers)
         self.think_ok = True
+        self.think_levels: tuple[str, ...] = ()     # named levels instead of on/off (gpt-oss: low/medium/high)
 
     async def info(self) -> ServerInfo:
         si = ServerInfo(backend="ollama")
@@ -356,6 +373,10 @@ class OllamaClient:
                 si.caps = {"tools": "tools" in caps, "thinking": "thinking" in caps}
                 si.vision = "vision" in caps
                 self.think_ok = "thinking" in caps
+                values = (show.get("thinking") or {}).get("values") or []     # newer Ollama lists the levels
+                self.think_levels = tuple(v for v in values if isinstance(v, str))
+                if not self.think_levels and si.meta.get("general.architecture") == "gptoss":
+                    self.think_levels = GPT_OSS_LEVELS                         # older Ollama: known by family
                 arch = si.meta.get("general.architecture", "")
                 train = int(si.meta.get(f"{arch}.context_length", 0) or 0)
                 self.train = train
@@ -413,7 +434,8 @@ class OllamaClient:
         if temperature is not None:
             body["options"]["temperature"] = temperature
         if self.think_ok and effort:
-            body["think"] = effort not in ("none", "minimal")
+            body["think"] = (effort_level(effort, self.think_levels) if self.think_levels
+                             else effort not in ("none", "minimal"))
         est = estimate_tokens(messages, tools)
         content, reasoning = [], []
         calls: dict[int, dict] = {}

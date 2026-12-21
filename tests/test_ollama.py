@@ -255,3 +255,16 @@ def test_first_run_without_any_server_stops_saying_connecting(ws, ollama):
         await pilot.pause(0.2)
         assert "no model server" in app._welcome() and "connecting" not in app._welcome() and not app.online
     run_ollama_app(ws, "http://127.0.0.1:1", t)
+
+
+def test_gpt_oss_gets_a_named_level_not_true(ws, ollama):
+    mock_ollama.STATE["thinking"] = True
+    mock_ollama.STATE["think_values"] = ["low", "medium", "high"]       # what Ollama lists for gpt-oss
+    a = Agent(Config(url=ollama, workdir=str(ws), effort="max"), UI())
+    asyncio.run(a.connect())
+    asyncio.run(a.turn("look around"))
+    assert mock_ollama.STATE["requests"][0]["think"] == "high"
+    a.cfg.effort = "none"
+    asyncio.run(a.turn("again"))
+    assert mock_ollama.STATE["requests"][-1]["think"] == "low"           # gpt-oss cannot switch it off
+    asyncio.run(a.close())
