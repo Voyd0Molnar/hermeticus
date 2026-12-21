@@ -82,6 +82,8 @@ Hermeticus detects running local model servers. `/setup` can find local GGUF mod
 
 When no server runs, Hermeticus shows a menu of your profiles (and the models of a running Ollama), best first: the one you used last, then what fits in the free memory, then the fastest one measured by `/bench`. If it fits, it starts by itself after 5 seconds (`server_pick_seconds`); any key stops the countdown. With a single profile that fits there is no menu at all. `server_autostart` changes that: `ask` (menu, no countdown), `always` (the best one, no menu) or `never`. In Zed the default profile wakes up with your first message. Nothing is ever downloaded.
 
+If a model does not fit because Ollama keeps another one loaded, Hermeticus names it and asks: unload it and start, start anyway, or cancel. It always asks, since another program may be using that model. When the server stops, it offers to load the model back with the same context, pinned again if it was. `hermeticus server start|stop` ask the same in a terminal; without one (a systemd service, a script) nothing is unloaded. `hermeticus server restore` loads back what is still missing. In Zed and over MCP you are only told what holds the memory.
+
 ### CLI
 
 ```sh

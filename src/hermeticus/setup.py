@@ -204,6 +204,48 @@ def profile_fits(p: "srv.Profile") -> tuple[bool | None, int, int]:
 
 
 @dataclass
+class Room:
+    """Whether a profile fits now and, if not, which of Ollama's models to unload for it."""
+    fits: bool | None
+    need: int = 0
+    have: int = 0
+    free: list["srv.Held"] = field(default_factory=list)
+
+    @property
+    def enough(self) -> bool:
+        return self.have + sum(h.size for h in self.free) >= self.need
+
+    def holders(self) -> str:
+        return ", ".join(h.label() for h in self.free)
+
+    def text(self, name: str) -> str:
+        out = f"'{name}' needs about {gguf.human(self.need)}, {gguf.human(self.have)} is free."
+        if self.free:
+            out += f" Ollama holds {self.holders()}."
+            if not self.enough:
+                out += " Even without that it may not fit."
+        return out
+
+
+def to_free(held: list["srv.Held"], missing: int) -> list["srv.Held"]:
+    """As few models as possible that cover the missing bytes, pinned ones last (all if none do)."""
+    pick: list[srv.Held] = []
+    for h in sorted(held, key=lambda h: (h.pinned, -h.size)):
+        if sum(x.size for x in pick) >= missing:
+            break
+        pick.append(h)
+    for h in sorted(pick, key=lambda h: (not h.pinned, h.size)):      # a later one may have made it needless
+        if sum(x.size for x in pick) - h.size >= missing:
+            pick.remove(h)
+    return pick
+
+
+def room(p: "srv.Profile") -> Room:
+    fits, need, have = profile_fits(p)
+    return Room(fits, need, have, to_free(srv.ollama_loaded(), need - have) if fits is False else [])
+
+
+@dataclass
 class Choice:
     """Something the startup menu can start: a server profile or an Ollama model."""
     value: str                     # "profile:NAME" | "ollama:MODEL"
@@ -215,16 +257,17 @@ class Choice:
     speed: float = 0.0             # median generation tok/s measured with this profile (bench.summary)
     last: bool = False             # what was used last time
     default: bool = False          # servers.toml's default
+    held: str = ""                 # does not fit now, but would without these models of Ollama
 
 
 def rank(choices: list[Choice]) -> list[Choice]:
-    """Best first: last used (if it can fit), then what fits, profiles before Ollama models, the fastest
+    """Best first: last used (if it can fit, also after unloading Ollama's models), then what fits, profiles before Ollama models, the fastest
     measured, servers.toml's default, the order they were written in."""
     fit = {True: 0, None: 1, False: 2}
 
     def key(ic):
         i, c = ic
-        return (not (c.last and c.fits is not False), fit[c.fits], not c.value.startswith("profile:"),
+        return (not (c.last and (c.fits is not False or bool(c.held))), fit[c.fits], not c.value.startswith("profile:"),
                 -c.speed, not c.default, i)
     return [c for _, c in sorted(enumerate(choices), key=key)]
 

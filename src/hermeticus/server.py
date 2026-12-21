@@ -24,12 +24,13 @@ import subprocess
 import sys
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
-from . import intel
+from . import gguf, intel
 from .config import CONFIG_PATH
 
 SERVERS_PATH = CONFIG_PATH.parent / "servers.toml"
@@ -942,11 +943,103 @@ async def _ollama_ready(p: Profile, pid: int, timeout: float, on_progress=None) 
 
 def ollama_unload(p: Profile) -> bool:
     """Free the VRAM of an Ollama model without stopping Ollama itself (works for its system service)."""
+    return _unload(p.url, p.model)
+
+
+def _unload(url: str, model: str) -> bool:
     try:
-        r = httpx.post(f"{p.url}/api/generate", json={"model": p.model, "keep_alive": 0}, timeout=30)
+        r = httpx.post(f"{url}/api/generate", json={"model": model, "keep_alive": 0}, timeout=30)
         return r.status_code == 200
     except httpx.HTTPError:
         return False
+
+
+# ---------------------------------------------------------------- making room: models Ollama keeps loaded
+@dataclass
+class Held:
+    """A model Ollama has in memory, with what it takes to load it back the same way."""
+    name: str
+    size: int = 0
+    ctx: int = 0
+    until: float = 0.0             # when Ollama drops it by itself (epoch seconds, 0 = unknown)
+    url: str = ""
+
+    @property
+    def pinned(self) -> bool:      # keep_alive -1 shows as a date centuries away
+        return self.until - time.time() > 365 * 86400
+
+    def label(self) -> str:
+        return f"{self.name} ({gguf.human(self.size)}{', pinned' if self.pinned else ''})"
+
+
+def _expiry(text: str) -> float:
+    try:                           # Ollama writes nanoseconds, more digits than fromisoformat needs
+        return max(0.0, datetime.fromisoformat(re.sub(r"\.\d+", "", text).replace("Z", "+00:00")).timestamp())
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+
+
+def ollama_loaded() -> list[Held]:
+    """What the local Ollama holds in memory now ([] when it does not run). Blocking."""
+    url = f"http://127.0.0.1:{OLLAMA_PORT}"
+    try:
+        ms = httpx.get(f"{url}/api/ps", timeout=2).json().get("models") or []
+        return [Held(m["name"], int(m.get("size") or 0), int(m.get("context_length") or 0),
+                     _expiry(str(m.get("expires_at") or "")), url) for m in ms if m.get("name")]
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def _freed_file(profile: str) -> Path:
+    return STATE_DIR / f"freed-{profile}.json"
+
+
+def free_held(profile: str, held: list[Held], timeout: float = 15) -> list[Held]:
+    """Unload these models from Ollama to make room for a profile, and remember them so that they can
+    be loaded back when it stops. Returns the ones that are gone. Blocking."""
+    asked = [h for h in held if _unload(h.url, h.name)]
+    t0 = time.monotonic()
+    left = {h.name for h in asked}
+    while left and time.monotonic() - t0 < timeout:       # Ollama answers before the memory is free
+        left &= {h.name for h in ollama_loaded()}
+        if left:
+            time.sleep(0.3)
+    gone = [h for h in asked if h.name not in left]
+    if gone:
+        old = [h for h in freed(profile) if h.name not in {g.name for g in gone}]
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        _freed_file(profile).write_text(json.dumps([asdict(h) for h in old + gone]))
+    return gone
+
+
+def freed(profile: str) -> list[Held]:
+    """Models unloaded for this profile that Ollama would still hold otherwise and does not hold now."""
+    try:
+        held = [Held(**h) for h in json.loads(_freed_file(profile).read_text())]
+    except (OSError, ValueError, TypeError):
+        return []
+    held = [h for h in held if not h.until or h.until > time.time()]
+    now = {h.name for h in ollama_loaded()} if held else set()
+    return [h for h in held if h.name not in now]
+
+
+def forget_freed(profile: str) -> None:
+    _freed_file(profile).unlink(missing_ok=True)
+
+
+def load_back(h: Held, timeout: float = 600) -> str:
+    """Load a model into Ollama as it was: same context, still pinned or for the time it had left.
+    Returns '' or what went wrong. Blocking."""
+    body: dict = {"model": h.name}
+    if h.ctx:
+        body["options"] = {"num_ctx": h.ctx}
+    if h.until:
+        body["keep_alive"] = -1 if h.pinned else f"{max(1, int(h.until - time.time()))}s"
+    try:
+        r = httpx.post(f"{h.url}/api/generate", json=body, timeout=httpx.Timeout(timeout, connect=3))
+        return "" if r.status_code == 200 else r.text[:300]
+    except httpx.HTTPError as e:
+        return str(e) or type(e).__name__
 
 
 def stop(pid: int, timeout: float = 15) -> bool:
@@ -1102,8 +1195,76 @@ usage: hermeticus serve [PROFILE]                 run a profile in the foregroun
        hermeticus server status                   profiles and servers running here
        hermeticus server start|stop|restart [PROFILE]
        hermeticus server logs [PROFILE]
+       hermeticus server restore [PROFILE]        load back what was unloaded from Ollama to make room
        hermeticus server enable|disable [PROFILE]  run it as a systemd user service (at login)
 profiles live in {path}; create one from a running server with /server save in the TUI."""
+
+
+def _ask(question: str) -> str:
+    try:
+        return input(question).strip().lower()[:1]
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return "x"                 # no answer: neither yes nor no
+
+
+def _cli_make_room(p: Profile) -> bool:
+    """Before a start: if the model does not fit next to what Ollama holds, ask whether to unload that.
+    False = do not start. Without a terminal (systemd, scripts) it only says so and never unloads."""
+    from . import setup
+    room = setup.room(p)
+    if room.fits is not False:
+        return True
+    print(room.text(p.name))
+    if not room.free or not sys.stdin.isatty():
+        return True
+    print("Another program may be using it." if len(room.free) == 1 else "Other programs may be using them.")
+    answer = _ask("[u]nload and start, [s]tart anyway, [c]ancel? [c] ")
+    if answer == "u":
+        gone = free_held(p.name, room.free)
+        for h in room.free:
+            print(f"unloaded {h.name}" if h in gone else f"Ollama did not unload {h.name}")
+        if len(gone) == len(room.free):
+            return True
+        _cli_offer_back(p.name)
+        return False
+    return answer == "s"
+
+
+def _cli_offer_back(name: str) -> int:
+    held = freed(name)
+    if not held:
+        forget_freed(name)
+        return 0
+    names = ", ".join(h.label() for h in held)
+    if not sys.stdin.isatty():
+        print(f"unloaded from Ollama earlier: {names}. Load back: hermeticus server restore {name}")
+        return 0
+    answer = _ask(f"Load {names} back into Ollama? [Y/n] ")
+    if answer == "n":
+        forget_freed(name)
+    if answer not in ("", "y"):
+        return 0
+    return _cli_load_back(name)
+
+
+def offer_back_stopped() -> None:
+    """After a TUI that stops its servers on exit: ask in the terminal, the window is gone."""
+    for name in profiles():
+        if _freed_file(name).exists() and not running(name):
+            _cli_offer_back(name)
+
+
+def _cli_load_back(name: str) -> int:
+    failed = 0
+    for h in freed(name):
+        print(f"loading {h.name}…", end="", flush=True)
+        err = load_back(h)
+        print(f" failed: {err}" if err else " done")
+        failed += bool(err)
+    if not failed:
+        forget_freed(name)
+    return 1 if failed else 0
 
 
 def cli(argv: list[str]) -> int:
@@ -1128,7 +1289,7 @@ def cli(argv: list[str]) -> int:
         return 0
     sub = cmd if cmd == "serve" else rest.pop(0)
     name = rest[0] if rest else default_profile()
-    if sub not in ("serve", "start", "stop", "restart", "logs", "enable", "disable"):
+    if sub not in ("serve", "start", "stop", "restart", "logs", "enable", "disable", "restore"):
         print(CLI_HELP.format(path=SERVERS_PATH), file=sys.stderr)
         return 2
     if name not in profs:
@@ -1143,6 +1304,11 @@ def cli(argv: list[str]) -> int:
     if sub == "logs":
         print("\n".join(tail(log_file(name), 60)))
         return 0
+    if sub == "restore":
+        if not freed(name):
+            print(f"nothing to load back into Ollama for {name}")
+            return 0
+        return _cli_load_back(name)
     if sub in ("stop", "restart"):
         rec = running(name)
         if rec:
@@ -1154,10 +1320,16 @@ def cli(argv: list[str]) -> int:
         elif sub == "stop":
             print(f"{name} is not running (servers started outside Hermeticus: stop them yourself)")
             return 1
+        if sub == "stop":
+            return _cli_offer_back(name)
     if sub == "serve":
         if err := p.problem():
             print(f"hermeticus: {err}", file=sys.stderr)
             return 2
+        if not _cli_make_room(p):
+            return 1
+        if freed(name):
+            print(f"to load it back into Ollama afterwards: hermeticus server restore {name}", flush=True)
         argv = p.argv()
         from .config import Config
         if Config.load().kv_slots and "--slot-save-path" not in argv:
@@ -1168,6 +1340,8 @@ def cli(argv: list[str]) -> int:
         if rec := running(name):
             print(f"{name} already runs (pid {rec['pid']})")
             return 0
+        if not _cli_make_room(p):
+            return 1
         try:
             pid = start(p)
             print(f"starting {name} (pid {pid}), log: {log_file(name)}")
@@ -1176,5 +1350,7 @@ def cli(argv: list[str]) -> int:
             print(f"\n{name} is ready at {p.url}")
         except ServerStartError as e:
             print(f"\nhermeticus: {e}", file=sys.stderr)
+            if not running(name):
+                _cli_offer_back(name)
             return 1
     return 0

@@ -185,9 +185,11 @@ class Task:
                 return (f"The local model server is not running. Ask the user to start it with "
                         f"`hermeticus serve {name}` (Hermeticus is set to ask before starting it).")
             if mode == "auto":
-                fits, need, have = await asyncio.to_thread(setup.profile_fits, p)
-                if fits is not True:
-                    room = f" (it needs about {human(need)}, {human(have)} is free)" if need and have else ""
+                r = await asyncio.to_thread(setup.room, p)
+                if r.fits is not True:
+                    room = f" (it needs about {human(r.need)}, {human(r.have)} is free)" if r.need and r.have else ""
+                    if r.free:
+                        room += f"; Ollama holds {r.holders()}, and that command offers to unload it"
                     return (f"The local model server '{name}' is not running and may not fit in free "
                             f"memory{room}. Ask the user to start it with `hermeticus serve {name}`.")
         self._progress(f"starting the local model server '{name}'")

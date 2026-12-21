@@ -39,7 +39,8 @@ class H(BaseHTTPRequestHandler):
                                     "details": {"parameter_size": "7B", "quantization_level": "Q4_K_M"}}
                                    for m in STATE["models"]]})
         elif self.path == "/api/ps":
-            self._json({"models": [{"name": m, "context_length": 4096} for m in STATE["loaded"]]})
+            self._json({"models": [{"name": m, "context_length": 4096, **STATE["ps"].get(m, {})}
+                                   for m in STATE["loaded"]]})
         else:
             self._json({"error": "not found"}, 404)
 
@@ -96,7 +97,8 @@ class H(BaseHTTPRequestHandler):
 
 
 def start() -> ThreadingHTTPServer:
-    STATE.update(requests=[], generate=[], loaded=[], thinking=False, models=["qwen-mock:7b"], vision=False, think_values=[])
+    STATE.update(requests=[], generate=[], loaded=[], thinking=False, models=["qwen-mock:7b"], vision=False,
+                 think_values=[], ps={})
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv

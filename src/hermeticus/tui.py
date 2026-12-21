@@ -1289,9 +1289,10 @@ class HermeticusApp(App):
         fast = setup.speeds(await asyncio.to_thread(bench.summary))
         choices = []
         for n, p in profs.items():
-            fits, need, have = await asyncio.to_thread(setup.profile_fits, p)
-            choices.append(setup.Choice(f"profile:{n}", n, Path(p.model).name or p.backend, fits, need, have,
-                                        fast.get(n, 0.0), last == f"profile:{n}", n == default))
+            room = await asyncio.to_thread(setup.room, p)
+            choices.append(setup.Choice(f"profile:{n}", n, Path(p.model).name or p.backend, room.fits, room.need,
+                                        room.have, fast.get(n, 0.0), last == f"profile:{n}", n == default,
+                                        room.holders() if room.enough else ""))
         if ollama:
             probe = OllamaClient(ollama[0].url, headers=self.cfg.auth(ollama[0].url))
             try:
@@ -1324,6 +1325,8 @@ class HermeticusApp(App):
             if c.last:
                 bits.append("last used")
             warn = "  [$warning]does not fit[/]" if c.fits is False else ""
+            if c.held:
+                warn += f" [dim]next to {escape(c.held)} in Ollama[/]"
             items.append((f"[b]{escape(c.name)}[/]  [dim]{' · '.join(bits)}[/]{warn}", c.value))
         items += [("Not now", ""), ("[dim]Look for other models  /setup[/]", "setup")]
         if len(choices) == 1:
@@ -3254,6 +3257,8 @@ class HermeticusApp(App):
                 await self.info(f"stopped pid {pid}" if ok else f"pid {pid} did not stop")
                 self.refresh_bars()
                 if sub == "stop":
+                    if ok and name:
+                        await self._offer_back(name)
                     self.servers = await srv.scan(self.cfg.url, headers=self.cfg.auth(self.cfg.url))
                     self.detected = None
                     return
@@ -3276,9 +3281,13 @@ class HermeticusApp(App):
                 f"Another llama-server runs (pid {others[0].pid}); two models may not fit in VRAM. "
                 f"Start '{name}' anyway?", "Start anyway"):
             return
+        if not await self._make_room(p):
+            return
         ok = await self._guarded(self._start_and_wait(p))
         if not ok:
             self.mascot_pose = "sad"
+            if not srv.running(name):
+                await self._offer_back(name)
             return
         self._remember_server(f"profile:{name}")
         if not same_url(p.url, self.cfg.url) or p.backend == "ollama":
@@ -3292,6 +3301,56 @@ class HermeticusApp(App):
         self.servers = await srv.scan(self.cfg.url, headers=self.cfg.auth(self.cfg.url))
         self._refresh_view()
         await self._drain_queue()
+
+    async def _make_room(self, p: srv.Profile) -> bool:
+        """The model does not fit next to what Ollama holds: ask whether to unload that first. Always a
+        question, whatever server_autostart says: another program may be using it. False = do not start."""
+        if srv.running(p.name):
+            return True
+        room = await asyncio.to_thread(setup.room, p)
+        if room.fits is not False or not room.free:
+            return True
+        it = "it" if len(room.free) == 1 else "them"
+        choice = await self.push_screen_wait(PickerScreen(
+            f"{room.text(p.name)} Another program may be using {it}.",
+            [(f"Unload {it} and start  [dim]Hermeticus offers to load {it} back when '{escape(p.name)}' stops[/]",
+              "free"), ("Start anyway", "go"), ("Cancel", "")]))
+        if choice != "free":
+            return choice == "go"
+
+        async def run() -> bool:
+            self.verb, self.phase = "Making room", "unloading from Ollama"
+            gone = await asyncio.to_thread(srv.free_held, p.name, room.free)
+            for h in room.free:
+                await self.info(f"unloaded {h.name} from Ollama" if h in gone else f"Ollama did not unload {h.name}")
+            return len(gone) == len(room.free)
+        if await self._guarded(run()):
+            return True
+        await self._offer_back(p.name)
+        return False
+
+    async def _offer_back(self, name: str) -> None:
+        """A profile stopped: offer to load the models that were unloaded for it back into Ollama."""
+        held = await asyncio.to_thread(srv.freed, name)
+        if not held:
+            srv.forget_freed(name)
+            return
+        if not await self._confirm(f"Load {', '.join(h.label() for h in held)} back into Ollama? "
+                                   f"Unloaded earlier to make room for '{name}'.", "Load back", "No"):
+            srv.forget_freed(name)
+            return
+
+        async def run() -> bool:
+            failed = False
+            for h in held:
+                self.verb, self.phase = "Restoring", f"loading {h.name} into Ollama"
+                err = await asyncio.to_thread(srv.load_back, h)
+                await self.info(f"Ollama could not load {h.name}: {err}" if err else
+                                f"{h.name} is loaded in Ollama again" + (" (pinned)" if h.pinned else ""))
+                failed = failed or bool(err)
+            return not failed
+        if await self._guarded(run()):
+            srv.forget_freed(name)
 
     async def _start_and_wait(self, p: srv.Profile) -> bool:
         self.verb, self.phase = "Summoning", "starting server"

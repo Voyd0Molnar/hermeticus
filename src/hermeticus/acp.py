@@ -204,9 +204,11 @@ class Session:
                           "content": [{"type": "content", "content": {"type": "text", "text": text}}]})
         loading = await asyncio.to_thread(srv.port_listening, p.port)        # started elsewhere, still loading
         if not loading:
-            fits, need, have = await asyncio.to_thread(setup.profile_fits, p)
-            room = f" It needs about {human(need)}; {human(have)} is free." if need and have else ""
-            if not (mode == "always" or (mode == "auto" and fits is True)):
+            r = await asyncio.to_thread(setup.room, p)
+            room = f" It needs about {human(r.need)}; {human(r.have)} is free." if r.need and r.have else ""
+            if r.free:
+                room += f" Ollama holds {r.holders()}: `ollama stop {r.free[0].name}` frees it."
+            if not (mode == "always" or (mode == "auto" and r.fits is True)):
                 res = await self.conn.request("session/request_permission", {
                     "sessionId": self.sid,
                     "options": [{"optionId": "start", "name": f"Start '{name}'", "kind": "allow_once"},
