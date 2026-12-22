@@ -237,7 +237,7 @@ API keys can be passed using `HERMETICUS_API_KEY`.
 ~/.local/state/hermeticus/
 ```
 
-Sessions, statistics and prompt caches are stored locally and unencrypted. Saved caches can take several GB of disk space.
+Sessions, statistics and prompt caches are stored locally and unencrypted. Saved caches can take several GB of disk space, so Hermeticus keeps the 2 newest (`kv_keep`) for at most 14 days (`kv_days`, 0 = no age limit) and removes files that belong to no session. It says so each time: which file, how big and why. The conversations themselves stay. `hermeticus server status` lists the caches and what goes next.
 
 Hermeticus itself communicates only with the model server, and checks local ports (8080-8090, 11434) to find one. No telemetry, update checks or automatic downloads.
 

@@ -261,6 +261,8 @@ class Session:
             self.kv_pending = False
             if note := await self.kv_restore():
                 self.info(note)
+        if gone := srv.told_later():
+            self.info(srv.removed_text(gone))
         before = self.agent.stats.requests
         await self.agent.turn(text, images or None)
         steps = self.agent.stats.requests - before
@@ -281,7 +283,9 @@ class Session:
         if await a.client.slot("save", name):
             self.kv_mark = a.stats.requests
             srv.kv_remember(a.session_file.name, name, a.cfg.url, a.server.model)
-            await asyncio.to_thread(srv.prune_kv, max(1, a.cfg.kv_keep))
+            # the thread is closing: nobody reads this now
+            srv.tell_later(await asyncio.to_thread(srv.prune_kv, max(1, a.cfg.kv_keep), a.cfg.kv_days,
+                                                   a.session_file.name))
 
     async def kv_restore(self) -> str:
         a = self.agent

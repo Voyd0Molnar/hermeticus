@@ -796,18 +796,97 @@ def kv_forget(session: str) -> int:
     return freed
 
 
-def prune_kv(keep: int = 2) -> None:
-    """Saved prompt caches are large (several GB with context checkpoints): keep only the newest few."""
-    files = sorted(kv_dir().glob("*.bin"), key=lambda f: f.stat().st_mtime, reverse=True)
-    for f in files[keep:]:
-        f.unlink(missing_ok=True)
+@dataclass
+class SavedCache:
+    """A prompt cache on disk; `why` says why it is (to be) removed, '' = it stays."""
+    name: str
+    size: int
+    age: float                     # seconds since it was saved
+    model: str = ""                # '' when the index does not know the file
+    why: str = ""
+
+    def label(self) -> str:
+        return f"{self.name}, {gguf.human(self.size)}: {self.why}"
+
+
+KV_GRACE = 3600                    # a file without an index entry may be one that is being saved right now
+
+
+def saved_caches(keep: int = 2, days: int = 14, spare: str = "") -> list[SavedCache]:
+    """Every saved prompt cache, newest first, with the reason to remove it: over the limit of `keep`,
+    older than `days` (0 = no age limit), or belonging to no session. `spare`: a session to leave alone."""
+    known = {e.get("file"): (s, e) for s, e in _kv_index().items()}
+    out, kept = [], 0
+    for f in kv_dir().glob("hermeticus-*.bin"):
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        out.append(SavedCache(f.name, st.st_size, max(0.0, time.time() - st.st_mtime),
+                              str(known[f.name][1].get("model", "")) if f.name in known else ""))
+    out.sort(key=lambda c: c.age)
+    for c in out:
+        if spare and c.name in known and known[c.name][0] == spare:
+            pass
+        elif c.name not in known and c.age > KV_GRACE:
+            c.why = "belongs to no session"
+        elif days and c.age > days * 86400:
+            c.why = f"{c.age / 86400:.0f} days old"
+        elif kept >= keep:
+            c.why = f"more than the {keep} newest"
+        if not c.why and c.name in known:          # one being saved right now pushes nothing out yet
+            kept += 1
+    return out
+
+
+def prune_kv(keep: int = 2, days: int = 14, spare: str = "") -> list[SavedCache]:
+    """Remove saved prompt caches (each can be several GB) that saved_caches() gives a reason for.
+    Returns what was removed: the caller tells the user, nothing goes silently."""
+    gone = []
+    for c in saved_caches(keep, days, spare):
+        if c.why:
+            try:
+                (kv_dir() / c.name).unlink()
+                gone.append(c)
+            except OSError:
+                pass
+    names = {c.name for c in gone}
     index = _kv_index()
-    deleted = {f.name for f in files[keep:]}
-    stale = [s for s, e in index.items() if e.get("file") in deleted]
-    if stale:
+    if stale := [s for s, e in index.items() if e.get("file") in names]:
         for s in stale:
             index.pop(s, None)
         _kv_write(index)
+    return gone
+
+
+def removed_text(gone: list[SavedCache]) -> str:
+    n = len(gone)
+    return (f"removed {n} saved prompt cache{'s' * (n != 1)} ({gguf.human(sum(c.size for c in gone))} freed; the "
+            f"conversations stay): " + "; ".join(c.label() for c in gone)
+            + ". Limits: kv_days and kv_keep in config.toml")
+
+
+def tell_later(gone: list[SavedCache]) -> None:
+    """Caches removed where nobody could read it (an editor closing the thread): said at the next start."""
+    if gone:
+        try:
+            _untold().write_text(json.dumps([asdict(c) for c in gone + told_later(take=False)]))
+        except OSError:
+            pass
+
+
+def told_later(take: bool = True) -> list[SavedCache]:
+    try:
+        out = [SavedCache(**c) for c in json.loads(_untold().read_text())]
+    except (OSError, ValueError, TypeError):
+        return []
+    if take:
+        _untold().unlink(missing_ok=True)
+    return out
+
+
+def _untold() -> Path:
+    return kv_dir() / "removed.json"
 
 
 def _kv_index() -> dict:
@@ -1286,6 +1365,14 @@ def cli(argv: list[str]) -> int:
                   + ("  (systemd service)" if unit_enabled(name) else ""))
         if not profs:
             print(f"no profiles yet in {SERVERS_PATH}")
+        from .config import Config
+        cfg = Config.load()
+        caches = saved_caches(max(1, cfg.kv_keep), cfg.kv_days)
+        if caches:
+            print(f"prompt caches  {gguf.human(sum(c.size for c in caches))} in {kv_dir()}")
+        for c in caches:
+            print(f"  {c.name:<34} {gguf.human(c.size):>8}  {c.age / 86400:3.0f} days  {c.model or '-'}"
+                  + (f"  (removed at the next start: {c.why})" if c.why else ""))
         return 0
     sub = cmd if cmd == "serve" else rest.pop(0)
     name = rest[0] if rest else default_profile()

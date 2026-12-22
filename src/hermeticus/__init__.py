@@ -159,6 +159,9 @@ def main() -> None:
     if app.resumed:
         app._entered_dir()
     app.run()
+    if app.kv_removed:
+        from . import server
+        print(server.removed_text(app.kv_removed))
     if cfg.server_stop_on_exit:            # its servers just stopped: what was unloaded for them can go back
         from . import server
         server.offer_back_stopped()

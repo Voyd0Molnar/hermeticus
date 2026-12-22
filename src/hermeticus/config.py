@@ -115,6 +115,7 @@ class Config:
     kv_slots: bool = True            # servers started by Hermeticus get --slot-save-path: the prompt cache is
                                      # saved on exit and /cd, and restored by /resume, -c and /cd -
     kv_keep: int = 2                 # saved prompt caches to keep (each can be several GB)
+    kv_days: int = 14                # and for how many days (0 = no age limit); each removal is reported
     server_stop_on_exit: bool = False  # stop servers this TUI started when it exits (default: keep the model loaded)
     usage_daily_tokens: int = 0      # /usage: draw "Today" against this budget (0 = just count)
     usage_weekly_tokens: int = 0     # /usage: same for the week (Monday 00:00 to Sunday)

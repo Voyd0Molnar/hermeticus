@@ -860,6 +860,7 @@ class HermeticusApp(App):
         self.pending_images: list[str] = []          # /image: data: URIs for the next message
         self._hooks_checked = False
         self._quitting = False
+        self.kv_removed: list[srv.SavedCache] = []   # removed while quitting: told in the terminal
         self._kv_mark = 0                            # stats.requests when slot and cache file last agreed
         self.bench_key: dict = {}                     # profile + flags hash attached to measurements
         self.energy_j = 0.0                           # GPU/APU energy while the agent worked (this session)
@@ -922,6 +923,7 @@ class HermeticusApp(App):
         self.poll_gpus()
         self.apply_mode_style()
         self.refresh_bars()
+        await self._clean_kv()
         self.connect()
 
     def on_resize(self, ev: events.Resize) -> None:
@@ -1004,8 +1006,18 @@ class HermeticusApp(App):
             return ""
         self._kv_mark = a.stats.requests
         srv.kv_remember(a.session_file.name, name, self.cfg.url, a.server.model)
-        await asyncio.to_thread(srv.prune_kv, max(1, self.cfg.kv_keep))
+        await self._clean_kv()
         return name
+
+    async def _clean_kv(self) -> None:
+        """Remove old saved prompt caches and say which. While quitting, the terminal says it (__init__)."""
+        gone = [] if self._quitting else srv.told_later()
+        gone += await asyncio.to_thread(srv.prune_kv, max(1, self.cfg.kv_keep), self.cfg.kv_days,
+                                        self.agent.session_file.name)
+        if self._quitting or not self.is_running:
+            self.kv_removed += gone
+        elif gone:
+            await self.info(srv.removed_text(gone))
 
     async def _park(self) -> None:
         """Before the connected server stops or another job takes its slot: keep this conversation's
@@ -1992,6 +2004,7 @@ class HermeticusApp(App):
     async def on_unmount(self) -> None:
         self.agent.save()
         if not self._quitting:                         # closed some other way: try, Textual allows ~5 s
+            self._quitting = True
             try:
                 await asyncio.wait_for(self._kv_save(), 4)
             except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - never block quitting
